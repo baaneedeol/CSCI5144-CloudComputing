@@ -33,6 +33,10 @@ BASE_URL = os.getenv("BASE_URL", "http://127.0.0.1:8080").rstrip("/")
 NUM_THREADS = int(os.getenv("NUM_THREADS", "3"))
 OPS_PER_THREAD = int(os.getenv("OPS_PER_THREAD", "100"))
 NUM_KEYS = NUM_THREADS * OPS_PER_THREAD
+REQUEST_TIMEOUT = float(os.getenv("REQUEST_TIMEOUT", "10"))
+
+if NUM_THREADS < 1 or OPS_PER_THREAD < 1:
+    raise SystemExit("NUM_THREADS and OPS_PER_THREAD must both be positive.")
 
 PRINT_INTERVAL = 3
 MAX_LOGGED_PROBLEMS = 5
@@ -72,7 +76,7 @@ def kv_store_operation(op_type, key, value):
             response = session().post(
                 f"{BASE_URL}/{key}",
                 json={"value": value},
-                timeout=10
+                timeout=REQUEST_TIMEOUT
             )
 
             response.raise_for_status()
@@ -81,7 +85,7 @@ def kv_store_operation(op_type, key, value):
         elif op_type == "get":
             response = session().get(
                 f"{BASE_URL}/{key}",
-                timeout=10
+                timeout=REQUEST_TIMEOUT
             )
 
             response.raise_for_status()
@@ -113,7 +117,10 @@ class PhaseStats:
 
     def __init__(self):
         self.lock = threading.Lock()
+        # Include every completed request, not only successful requests.
+        # Otherwise slow failures disappear from the latency metrics.
         self.latencies = []
+        self.successful = 0
         self.mismatch = 0
         self.error = 0
 
@@ -135,12 +142,12 @@ def worker(q, stats, barrier):
         latency = time.perf_counter() - start
 
         with stats.lock:
-            if status == "ok":
-                stats.latencies.append(latency)
+            stats.latencies.append(latency)
 
+            if status == "ok":
+                stats.successful += 1
             elif status == "mismatch":
                 stats.mismatch += 1
-
             else:
                 stats.error += 1
 
@@ -209,9 +216,10 @@ def run_phase(op_type):
 
     monitor_thread.start()
 
-    barrier.wait()
-
+    # Start timing before releasing workers so no request can escape
+    # the measured interval.
     start = time.perf_counter()
+    barrier.wait()
 
     for thread in workers:
         thread.join()
@@ -238,19 +246,21 @@ def report(name, stats, elapsed):
 
     latencies = sorted(stats.latencies)
 
-    successful = len(latencies)
+    successful = stats.successful
+    completed = len(latencies)
 
     average = (
-        1000 * sum(latencies) / successful
-        if successful else float("nan")
+        1000 * sum(latencies) / completed
+        if completed else float("nan")
     )
 
     p50 = percentile(latencies, 50)
     p95 = percentile(latencies, 95)
     p99 = percentile(latencies, 99)
 
+    # Throughput counts all completed requests; errors are reported separately.
     throughput = (
-        successful / elapsed
+        completed / elapsed
         if elapsed > 0 else 0
     )
 
@@ -263,6 +273,7 @@ def report(name, stats, elapsed):
 
     print(
         f"{name}: "
+        f"completed={completed} "
         f"ok={successful} "
         f"mismatch={stats.mismatch} "
         f"error={stats.error} "
@@ -277,6 +288,7 @@ def report(name, stats, elapsed):
 
     return {
         "phase": name,
+        "completed": completed,
         "successful": successful,
         "mismatches": stats.mismatch,
         "errors": stats.error,
@@ -299,6 +311,7 @@ def save_results(rows):
         "threads",
         "operations_per_thread",
         "phase",
+        "completed",
         "successful",
         "mismatches",
         "errors",
@@ -363,6 +376,7 @@ if __name__ == "__main__":
     print("\nFinal Results")
 
     total_ok = sum(row["successful"] for row in results)
+    total_completed = sum(row["completed"] for row in results)
     total_failed = sum(
         row["errors"] + row["mismatches"] for row in results
     )
@@ -377,10 +391,10 @@ if __name__ == "__main__":
         )
 
     # Overall metrics across all phases (latency weighted by request count).
-    overall_throughput = total_ok / total_time if total_time > 0 else 0
+    overall_throughput = total_completed / total_time if total_time > 0 else 0
     overall_latency = (
-        sum(r["avg_latency_ms"] * r["successful"] for r in results) / total_ok
-        if total_ok else float("nan")
+        sum(r["avg_latency_ms"] * r["completed"] for r in results) / total_completed
+        if total_completed else float("nan")
     )
     overall_error_rate = (
         100 * total_failed / (total_ok + total_failed)
@@ -388,8 +402,8 @@ if __name__ == "__main__":
     )
 
     print(
-        f"\nOVERALL: {total_ok} successful operations "
-        f"in {total_time:.2f}s"
+        f"\nOVERALL: {total_completed} completed operations "
+        f"({total_ok} successful) in {total_time:.2f}s"
     )
     print(f"  Throughput:      {overall_throughput:.1f} ops/s")
     print(f"  Average latency: {overall_latency:.2f} ms")

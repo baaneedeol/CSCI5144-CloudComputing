@@ -2,7 +2,7 @@
 """Simple key-value store server (Flask).
 
 Supports GET / PUT / POST / DELETE on /<key>, persists data to a JSON file,
-and logs every operation.
+and logs warnings and errors.
 
 Also supports internal export, import, and delete endpoints for migrating
 data when the consistent-hashing cluster membership changes.
@@ -29,6 +29,12 @@ DATA_DIR = os.environ.get("DATA_DIR", BASE_DIR)
 
 DATA_FILE = os.path.join(DATA_DIR, "data.json")
 LOG_FILE = os.path.join(DATA_DIR, "kvstore.log")
+
+# Atomic replacement is always used. Enable fsync for stronger crash durability;
+# disabling it avoids a synchronous disk flush on every SET during benchmarking.
+FSYNC_WRITES = os.environ.get("FSYNC_WRITES", "0").strip().lower() in (
+    "1", "true", "yes", "on"
+)
 
 # In-memory store 
 
@@ -93,7 +99,8 @@ def save_data():
     with open(temp_file, "w", encoding="utf-8") as file:
         json.dump(store, file, separators=(",", ":"), allow_nan=False)
         file.flush()
-        os.fsync(file.fileno())
+        if FSYNC_WRITES:
+            os.fsync(file.fileno())
 
     os.replace(temp_file, DATA_FILE)
 

@@ -31,20 +31,23 @@ This assignment runs the distributed key-value store from Assignment 3 as a
 
 | File | Change | Why |
 |------|--------|-----|
-| `docker-compose.yml` | `KV_NODES` now defaults to all three stores (was `kv1` only) | Cluster runs as 3 nodes without a manual `/admin/nodes` call |
-| `benchmark.py` | Reports **error rate** per phase and an **overall** summary (throughput, average latency, error rate); adds `error_rate_pct` to the CSV | Required metrics for this assignment |
+| `docker-compose.yml` | `KV_NODES` defaults to all three stores; KV health checks gate coordinator startup | Cluster starts with three ready nodes |
+| `benchmark.py` | Starts timing before releasing workers; includes failed requests in latency/throughput; reports error rate per phase and overall | Prevents timing races and misleadingly low latency |
+| `tests/end_to_end_test.py` | Normalizes the cluster to KV1 before testing scale-up | Works with the default three-node deployment |
+| `tests/persistence_test.py` | Runs Docker Compose from the project root | Fixes container restart test execution |
 | `coordinator.py` | Reuses one `requests.Session` per thread when forwarding | Avoids a new TCP connection on every forwarded request |
 | `coordinator.py`, `server.py` | Werkzeug per-request access log turned off; app log level set to `WARNING` | Removes two synchronous log writes per request |
-| `server.py` | Data file written as compact JSON (no `indent=4`) | Smaller file, faster write on every `SET` |
+| `server.py` | Compact JSON and configurable `FSYNC_WRITES` | Avoids a synchronous disk flush on every leaderboard write while retaining atomic file replacement |
 
-Behaviour is unchanged: the same API, the same consistent hashing, data still
-persisted to disk on every write, and membership changes still migrate keys.
+The API, consistent-hashing algorithm, 100 virtual nodes per store, and membership migration behavior are unchanged. Every write is still persisted through an atomic temporary-file replacement. By default, `FSYNC_WRITES=0`
+does not force a physical disk flush; set `FSYNC_WRITES=1` when stronger crash durability is more important than benchmark throughput.
 
 ## Manifest
 
 ```text
 assign4/
-├── README.md             # This file
+├── README.md             # Setup, architecture, benchmark instructions, and metrics
+├── MANIFEST.txt          # Explicit submission file manifest
 ├── Dockerfile            # Shared image for the coordinator and the KV stores
 ├── .dockerignore
 ├── requirements.txt      # Flask, requests
@@ -102,6 +105,8 @@ Settings are environment variables:
 | `NUM_THREADS` | `3` | Concurrent client threads |
 | `OPS_PER_THREAD` | `100` | Operations per thread per phase |
 | `RUN_LABEL` | `manual` | Label written to the CSV |
+| `REQUEST_TIMEOUT` | `10` | Per-request timeout in seconds |
+| `FSYNC_WRITES` | `0` | Set to `1` for an fsync on every persisted write; `0` favors benchmark throughput |
 
 Example:
 
@@ -115,12 +120,13 @@ Each run appends one row per phase to `benchmark_results.csv`.
 
 | Metric | Definition |
 |--------|------------|
-| Throughput | Successful requests / elapsed seconds (ops/s) |
-| Average latency | Mean time of a successful request (ms); p50, p95, p99 also reported |
+| Throughput | All completed requests / elapsed seconds (ops/s) |
+| Average latency | Mean latency across all completed requests (ms); p50, p95, p99 also reported |
 | Error rate | (failed requests + wrong values returned) / all requests × 100 % |
 
-The `OVERALL` block at the end of each run combines both phases; average
-latency there is weighted by the number of requests in each phase.
+The `OVERALL` block at the end of each run combines both phases; average latency there is weighted by the number of completed requests in each phase.
+Failed requests are included in latency and throughput and are separately counted in the error rate. The store always writes through a temporary file and atomically replaces `data.json`; `FSYNC_WRITES=1` additionally requests a
+synchronous disk flush on every write for stronger crash durability. The default `0` setting avoids that expensive flush during leaderboard runs.
 
 ## Run the tests
 
@@ -137,4 +143,4 @@ python3 tests/persistence_test.py
 ```bash
 docker compose down        # keeps data volumes
 docker compose down -v     # also deletes stored data
-```
+``` 

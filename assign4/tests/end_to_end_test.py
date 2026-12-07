@@ -17,8 +17,14 @@ Tests:
 
 import requests
 import uuid
+import sys
+from pathlib import Path
 
 from collections import Counter
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT))
+
 from consistent_hash import ConsistentHash
 
 
@@ -242,12 +248,10 @@ def main():
 
     active_nodes = status.json()["active_nodes"]
 
+    # The normal Assignment 4 deployment starts with all three nodes.
+    # Normalize membership to KV1 so this test is repeatable from that default.
     if active_nodes != NODES[:1]:
-        raise RuntimeError(
-            "Start the coordinator with KV1 only before running "
-            "this test.\n"
-            f"Currently active nodes: {active_nodes}"
-        )
+        change_membership(NODES[:1])
 
     # STEP 1: Write 300 keys to KV1.
     print_step("STEP 1: Writing 300 keys to KV1")

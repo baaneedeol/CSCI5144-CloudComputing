@@ -1,0 +1,23 @@
+Assignment 4 submission manifest
+=================================
+
+Root files:
+- README.md
+- MANIFEST.txt
+- Dockerfile
+- .dockerignore
+- requirements.txt
+- docker-compose.yml
+- server.py
+- coordinator.py
+- consistent_hash.py
+- benchmark.py
+
+Tests:
+- tests/hash_distribution.py
+- tests/end_to_end_test.py
+- tests/persistence_test.py
+
+Generated at runtime (not included):
+- benchmark_results.csv
+- Per-node data.json and kvstore.log files (stored in Docker volumes)
