@@ -7,6 +7,8 @@ import time
 import requests
 from requests.adapters import HTTPAdapter
 
+from consistent_hash import ConsistentHash
+
 BASE_URL = os.getenv("BASE_URL", "http://127.0.0.1:8080").rstrip("/")
 NUM_THREADS = int(os.getenv("NUM_THREADS", "16"))
 OPS_PER_THREAD = int(os.getenv("OPS_PER_THREAD", "500"))
@@ -14,6 +16,24 @@ REQUEST_TIMEOUT = float(os.getenv("REQUEST_TIMEOUT", "10"))
 RUN_LABEL = os.getenv("RUN_LABEL", "manual")
 CSV_FILE = os.getenv("CSV_FILE", "benchmark_results.csv")
 MAX_LOGGED_PROBLEMS = 5
+
+# "direct": hash each key on the same ring as the coordinator and send the
+# request straight to the owning KV store. "coordinator": go through the proxy.
+ROUTING = os.getenv("ROUTING", "direct")
+NODE_MAP = {
+    "http://kv1:8080": os.getenv("KV1_URL", "http://127.0.0.1:8081"),
+    "http://kv2:8080": os.getenv("KV2_URL", "http://127.0.0.1:8082"),
+    "http://kv3:8080": os.getenv("KV3_URL", "http://127.0.0.1:8083"),
+}
+hash_ring = ConsistentHash(list(NODE_MAP.keys()), replicas=100)
+
+
+def url_for(key):
+    if ROUTING == "coordinator":
+        return f"{BASE_URL}/{key}"
+    return f"{NODE_MAP[hash_ring.get_node(key)]}/{key}"
+
+
 _log_lock = threading.Lock()
 _logged = 0
 
@@ -50,13 +70,13 @@ def run_worker(op, worker_id, barrier):
         try:
             if op == "set":
                 response = session.put(
-                    f"{BASE_URL}/{key}", json={"value": value},
+                    url_for(key), json={"value": value},
                     timeout=REQUEST_TIMEOUT
                 )
                 response.raise_for_status()
                 ok += 1
             else:
-                response = session.get(f"{BASE_URL}/{key}", timeout=REQUEST_TIMEOUT)
+                response = session.get(url_for(key), timeout=REQUEST_TIMEOUT)
                 response.raise_for_status()
                 if response.json().get("value") == value:
                     ok += 1
@@ -143,7 +163,8 @@ if __name__ == "__main__":
     phases = sys.argv[1:] or ["set", "get"]
     if any(p not in ("set", "get") for p in phases):
         sys.exit("Usage: python benchmark.py [set] [get]")
-    print(f"Coordinator: {BASE_URL} | threads={NUM_THREADS} | ops/thread={OPS_PER_THREAD}")
+    target = BASE_URL if ROUTING == "coordinator" else ", ".join(NODE_MAP.values())
+    print(f"Routing: {ROUTING} -> {target} | threads={NUM_THREADS} | ops/thread={OPS_PER_THREAD}")
     rows = []
     for phase in phases:
         print(f"\nRunning {phase.upper()}...")

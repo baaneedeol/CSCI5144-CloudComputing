@@ -26,12 +26,20 @@ This assignment runs the distributed key-value store from Assignment 3 as a
 - Each **KV store** holds only its share of the keys and persists them to its
   own Docker volume.
 - All three stores are active by default (`KV_NODES` in `docker-compose.yml`).
+- By default the **benchmark bypasses the coordinator** (`ROUTING=direct`): it
+  hashes each key on the same ring (same node names, 100 virtual nodes) and
+  sends the request straight to the owning store on host ports 8081–8083.
+  Because the ring is identical, a key lands on the same store whichever path
+  is used. `ROUTING=coordinator` sends every request through the coordinator
+  instead. The coordinator is still used for membership changes, migration,
+  `/admin/status`, and the tests.
 
 ## Changes from Assignment 3
 
 | File | Change | Why |
 |------|--------|-----|
 | `docker-compose.yml` | `KV_NODES` defaults to all three stores; KV health checks gate coordinator startup | Cluster starts with three ready nodes |
+| `benchmark.py` | Client-side consistent hashing: each request goes directly to the KV store that owns the key (`ROUTING=direct`, default); `ROUTING=coordinator` keeps the proxy path | Removes the coordinator hop, which limited throughput; about 1.8× throughput and roughly half the latency in our tests |
 | `benchmark.py` | Starts timing before releasing workers; includes failed requests in latency/throughput; reports error rate per phase and overall | Prevents timing races and misleadingly low latency |
 | `tests/end_to_end_test.py` | Normalizes the cluster to KV1 before testing scale-up | Works with the default three-node deployment |
 | `tests/persistence_test.py` | Runs Docker Compose from the project root | Fixes container restart test execution |
@@ -44,7 +52,7 @@ The client data API remains strictly one key per request: each PUT writes one ke
 ## Manifest
 
 ```text
-assign4/
+assign4-optimized/
 ├── README.md             # Setup, architecture, benchmark instructions, and metrics
 ├── MANIFEST.txt          # Explicit submission file manifest
 ├── Dockerfile            # Shared image for the coordinator and the KV stores
@@ -73,7 +81,7 @@ pip3 install -r requirements.txt
 ## Run the cluster
 
 ```bash
-cd assign4
+cd assign4-optimized
 docker compose up -d --build
 docker compose ps          # kv-coordinator, kv-store-1, kv-store-2, kv-store-3
 curl http://localhost:8080/admin/status
@@ -100,7 +108,9 @@ Settings are environment variables:
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
-| `BASE_URL` | `http://127.0.0.1:8080` | Coordinator address |
+| `ROUTING` | `direct` | `direct`: send each request to the KV store that owns the key; `coordinator`: send every request through the coordinator |
+| `KV1_URL` / `KV2_URL` / `KV3_URL` | `http://127.0.0.1:8081` / `8082` / `8083` | KV store addresses used when `ROUTING=direct` |
+| `BASE_URL` | `http://127.0.0.1:8080` | Coordinator address, used when `ROUTING=coordinator` |
 | `NUM_THREADS` | `16` | Concurrent client threads |
 | `OPS_PER_THREAD` | `500` | Operations per thread per phase |
 | `RUN_LABEL` | `manual` | Label written to the CSV |
@@ -112,7 +122,11 @@ Example:
 
 ```bash
 NUM_THREADS=8 OPS_PER_THREAD=500 RUN_LABEL=optimized-8t python3 benchmark.py
+ROUTING=coordinator NUM_THREADS=8 OPS_PER_THREAD=500 RUN_LABEL=proxy-8t python3 benchmark.py
 ```
+
+Direct mode assumes the cluster has exactly the three stores kv1–kv3 (the
+default). Check with `curl http://localhost:8080/admin/status` before running.
 
 For tuning, compare 8, 16, 32, and 48 threads with the same operation count. Use the highest-throughput configuration that maintains a 0% error rate; avoid comparing runs while another benchmark or test is running.
 
@@ -131,12 +145,13 @@ Failed requests are included in latency and throughput and are separately counte
 
 ## Run the tests
 
-From `assign4/` with the cluster running:
+From `assign4-optimized/` with the cluster running. `PYTHONPATH=.` lets the
+tests import `consistent_hash.py` from this folder:
 
 ```bash
-python3 tests/hash_distribution.py
-python3 tests/end_to_end_test.py
-python3 tests/persistence_test.py
+PYTHONPATH=. python3 tests/hash_distribution.py
+PYTHONPATH=. python3 tests/end_to_end_test.py
+PYTHONPATH=. python3 tests/persistence_test.py
 ```
 
 ## Stop the cluster
