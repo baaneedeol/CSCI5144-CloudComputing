@@ -1,0 +1,76 @@
+services:
+  coordinator:
+    build: .
+    container_name: kv-coordinator
+    command: ["gunicorn", "--worker-class", "gthread", "--workers", "1", "--threads", "32", "--bind", "0.0.0.0:8080", "--error-logfile", "-", "coordinator:app"]
+    ports:
+      - "8080:8080"
+    environment:
+      KV_NODES: ${KV_NODES:-http://kv1:8080,http://kv2:8080,http://kv3:8080}
+    depends_on:
+      kv1:
+        condition: service_healthy
+      kv2:
+        condition: service_healthy
+      kv3:
+        condition: service_healthy
+    restart: unless-stopped
+
+  kv1:
+    build: .
+    container_name: kv-store-1
+    command: ["gunicorn", "--worker-class", "gthread", "--workers", "1", "--threads", "32", "--bind", "0.0.0.0:8080", "--error-logfile", "-", "server:app"]
+    environment:
+      FSYNC_WRITES: ${FSYNC_WRITES:-0}
+      SNAPSHOT_EVERY: ${SNAPSHOT_EVERY:-10000}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    ports:
+      - "8081:8080"
+    volumes:
+      - kv1_data:/app/data
+    restart: unless-stopped
+
+  kv2:
+    build: .
+    container_name: kv-store-2
+    command: ["gunicorn", "--worker-class", "gthread", "--workers", "1", "--threads", "32", "--bind", "0.0.0.0:8080", "--error-logfile", "-", "server:app"]
+    environment:
+      FSYNC_WRITES: ${FSYNC_WRITES:-0}
+      SNAPSHOT_EVERY: ${SNAPSHOT_EVERY:-10000}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    ports:
+      - "8082:8080"
+    volumes:
+      - kv2_data:/app/data
+    restart: unless-stopped
+
+  kv3:
+    build: .
+    container_name: kv-store-3
+    command: ["gunicorn", "--worker-class", "gthread", "--workers", "1", "--threads", "32", "--bind", "0.0.0.0:8080", "--error-logfile", "-", "server:app"]
+    environment:
+      FSYNC_WRITES: ${FSYNC_WRITES:-0}
+      SNAPSHOT_EVERY: ${SNAPSHOT_EVERY:-10000}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    ports:
+      - "8083:8080"
+    volumes:
+      - kv3_data:/app/data
+    restart: unless-stopped
+
+volumes:
+  kv1_data:
+  kv2_data:
+  kv3_data:
