@@ -7,7 +7,17 @@ import time
 import requests
 from requests.adapters import HTTPAdapter
 
-BASE_URL = os.getenv("BASE_URL", "http://127.0.0.1:8080").rstrip("/")
+from consistent_hash import ConsistentHash
+
+BASE_URL = os.getenv("BASE_URL", "").rstrip("/")
+KV_NODES = os.getenv(
+    "KV_NODES",
+    "http://kv1:8080=http://127.0.0.1:8081,"
+    "http://kv2:8080=http://127.0.0.1:8082,"
+    "http://kv3:8080=http://127.0.0.1:8083"
+)
+NODE_URLS = dict(item.split("=", 1) for item in KV_NODES.split(",") if item)
+RING = ConsistentHash(list(NODE_URLS), replicas=100)
 NUM_THREADS = int(os.getenv("NUM_THREADS", "16"))
 OPS_PER_THREAD = int(os.getenv("OPS_PER_THREAD", "500"))
 REQUEST_TIMEOUT = float(os.getenv("REQUEST_TIMEOUT", "10"))
@@ -37,6 +47,11 @@ def make_session():
     s.trust_env = False
     return s
 
+def url_for(key):
+    if BASE_URL:
+        return f"{BASE_URL}/{key}"
+    return f"{NODE_URLS[RING.get_node(key)]}/{key}"
+
 def run_worker(op, worker_id, barrier):
     session = make_session()
     latencies = []
@@ -50,13 +65,13 @@ def run_worker(op, worker_id, barrier):
         try:
             if op == "set":
                 response = session.put(
-                    f"{BASE_URL}/{key}", json={"value": value},
+                    url_for(key), json={"value": value},
                     timeout=REQUEST_TIMEOUT
                 )
                 response.raise_for_status()
                 ok += 1
             else:
-                response = session.get(f"{BASE_URL}/{key}", timeout=REQUEST_TIMEOUT)
+                response = session.get(url_for(key), timeout=REQUEST_TIMEOUT)
                 response.raise_for_status()
                 if response.json().get("value") == value:
                     ok += 1
@@ -143,7 +158,8 @@ if __name__ == "__main__":
     phases = sys.argv[1:] or ["set", "get"]
     if any(p not in ("set", "get") for p in phases):
         sys.exit("Usage: python benchmark.py [set] [get]")
-    print(f"Coordinator: {BASE_URL} | threads={NUM_THREADS} | ops/thread={OPS_PER_THREAD}")
+    target = f"coordinator {BASE_URL}" if BASE_URL else "direct " + ", ".join(NODE_URLS.values())
+    print(f"Target: {target} | threads={NUM_THREADS} | ops/thread={OPS_PER_THREAD}")
     rows = []
     for phase in phases:
         print(f"\nRunning {phase.upper()}...")

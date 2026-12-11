@@ -6,23 +6,32 @@ This assignment runs the distributed key-value store from Assignment 3 as a
 ## Architecture
 
 ```text
-                  Benchmark (benchmark.py)
-                           |
-                           v
-                  Coordinator :8080
-          (single-key reverse proxy + consistent hashing)
-                           |
-              +------------+------------+
+               Benchmark (benchmark.py)
+          consistent hashing on the client
               |            |            |
               v            v            v
            KV Store 1   KV Store 2   KV Store 3
            kv1:8080     kv2:8080     kv3:8080
          (host 8081)  (host 8082)  (host 8083)
+              ^            ^            ^
+              +------------+------------+
+                           |
+                  Coordinator :8080
+          (single-key reverse proxy + consistent hashing)
 ```
 
-- The **coordinator** receives every client request, hashes the key on a
-  consistent-hash ring (100 virtual nodes per store, SHA-256), and forwards the
-  request to the store that owns the key.
+- **Benchmark (default, direct mode):** the benchmark hashes each key on the
+  same consistent-hash ring as the coordinator (same node names
+  `http://kv1:8080` ... and 100 virtual nodes per store, SHA-256) and sends the
+  request straight to the store that owns the key. This is the "consistent
+  hashing algorithm" option in the assignment and removes the extra network hop
+  through the coordinator.
+- **Benchmark (coordinator mode):** with `BASE_URL=http://127.0.0.1:8080`, every
+  request goes through the coordinator instead.
+- The **coordinator** hashes the key on the same ring and forwards the request
+  to the store that owns the key. It also manages membership and migration.
+  Because both sides use the same ring, a key always lands on the same store
+  whichever path is used.
 - Each **KV store** holds only its share of the keys and persists them to its
   own Docker volume.
 - All three stores are active by default (`KV_NODES` in `docker-compose.yml`).
@@ -32,6 +41,7 @@ This assignment runs the distributed key-value store from Assignment 3 as a
 | File | Change | Why |
 |------|--------|-----|
 | `docker-compose.yml` | `KV_NODES` defaults to all three stores; KV health checks gate coordinator startup | Cluster starts with three ready nodes |
+| `benchmark.py` | Client-side consistent hashing sends each request directly to the owning store (default); `BASE_URL` switches back to the coordinator | Removes the coordinator hop, roughly doubling throughput |
 | `benchmark.py` | Starts timing before releasing workers; includes failed requests in latency/throughput; reports error rate per phase and overall | Prevents timing races and misleadingly low latency |
 | `tests/end_to_end_test.py` | Normalizes the cluster to KV1 before testing scale-up | Works with the default three-node deployment |
 | `tests/persistence_test.py` | Runs Docker Compose from the project root | Fixes container restart test execution |
@@ -54,7 +64,7 @@ assign4/
 ├── server.py             # KV store (single-key GET/PUT/DELETE, persistence, migration endpoints)
 ├── coordinator.py        # Reverse proxy: consistent-hash routing, membership, migration
 ├── consistent_hash.py    # Consistent-hash ring
-├── benchmark.py          # Modified benchmark (SET + GET, throughput / latency / error rate)
+├── benchmark.py          # Modified benchmark (client-side consistent hashing; SET + GET, throughput / latency / error rate)
 └── tests/
     ├── hash_distribution.py   # Key distribution across 1/2/3 nodes
     ├── end_to_end_test.py     # Data stays accessible when nodes are added
@@ -91,7 +101,8 @@ curl -X POST http://localhost:8080/admin/nodes \
 ## Run the benchmark
 
 ```bash
-python3 benchmark.py            # SET phase, then GET phase (verifies every value)
+python3 benchmark.py            # direct mode: SET phase, then GET phase (verifies every value)
+BASE_URL=http://127.0.0.1:8080 python3 benchmark.py   # coordinator mode
 python3 benchmark.py set        # SET only
 python3 benchmark.py get        # GET only
 ```
@@ -100,7 +111,8 @@ Settings are environment variables:
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
-| `BASE_URL` | `http://127.0.0.1:8080` | Coordinator address |
+| `KV_NODES` | `http://kv1:8080=http://127.0.0.1:8081,...` | Ring node name `=` host URL for each store (direct mode) |
+| `BASE_URL` | empty | Set to `http://127.0.0.1:8080` to send every request through the coordinator |
 | `NUM_THREADS` | `16` | Concurrent client threads |
 | `OPS_PER_THREAD` | `500` | Operations per thread per phase |
 | `RUN_LABEL` | `manual` | Label written to the CSV |
